@@ -15,35 +15,24 @@ import time
 import numpy as np
 from scipy.optimize import least_squares
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Any
 
+import sys, os
 try:
-    from data.heston import HestonParams, PARAM_BOUNDS, price_surface_batch
+    import data.heston
+    import data.sabr
     from data.surfaces import (
         VolSurface, DEFAULT_MONEYNESS, DEFAULT_MATURITIES,
         implied_vol, build_surface,
     )
 except ModuleNotFoundError:
-    import sys, os
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-    from data.heston import HestonParams, PARAM_BOUNDS, price_surface_batch
+    import data.heston
+    import data.sabr
     from data.surfaces import (
         VolSurface, DEFAULT_MONEYNESS, DEFAULT_MATURITIES,
         implied_vol, build_surface,
     )
-
-
-# ---------------------------------------------------------------------------
-# Parameter bounds for LM (same as sampler)
-# ---------------------------------------------------------------------------
-
-LB = np.array([PARAM_BOUNDS["v0"][0],    PARAM_BOUNDS["kappa"][0],
-               PARAM_BOUNDS["theta"][0], PARAM_BOUNDS["sigma"][0],
-               PARAM_BOUNDS["rho"][0]])
-
-UB = np.array([PARAM_BOUNDS["v0"][1],    PARAM_BOUNDS["kappa"][1],
-               PARAM_BOUNDS["theta"][1], PARAM_BOUNDS["sigma"][1],
-               PARAM_BOUNDS["rho"][1]])
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +41,7 @@ UB = np.array([PARAM_BOUNDS["v0"][1],    PARAM_BOUNDS["kappa"][1],
 
 @dataclass
 class CalibrationResult:
-    params:        HestonParams
+    params:        Any
     rmse:          float          # IV RMSE (in vol units, e.g. 0.01 = 1 vol pt)
     n_iter:        int
     n_evals:       int
@@ -78,15 +67,21 @@ def _iv_residuals(
     n_paths: int,
     n_steps: int,
     seed: Optional[int],
+    model_type: str,
 ) -> np.ndarray:
     """
-    Given parameter vector x = [v0, kappa, theta, sigma, rho],
+    Given parameter vector x,
     price a surface, extract IVs, return (model_iv - target_iv).
     """
-    params = HestonParams(*x)
+    if model_type.lower() == "heston":
+        params = data.heston.HestonParams(*x)
+    elif model_type.lower() == "sabr":
+        params = data.sabr.SabrParams(*x)
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
 
     surface = build_surface(
-        S0=S0, r=r, params=params,
+        S0=S0, r=r, params=params, model_type=model_type,
         moneyness=strikes / S0,
         maturities=maturities,
         n_paths=n_paths,
@@ -119,9 +114,10 @@ def calibrate_lm(
     gtol: float = 1e-6,
     max_nfev: int = 200,
     verbose: bool = False,
+    model_type: str = "heston",
 ) -> CalibrationResult:
     """
-    Calibrate Heston parameters to a target IV surface using
+    Calibrate model parameters to a target IV surface using
     Levenberg-Marquardt via scipy.optimize.least_squares.
 
     Parameters
@@ -132,8 +128,8 @@ def calibrate_lm(
         Spot price used to generate the target surface.
     r : float
         Risk-free rate.
-    x0 : np.ndarray, shape (5,), optional
-        Initial parameter guess [v0, kappa, theta, sigma, rho].
+    x0 : np.ndarray, optional
+        Initial parameter guess.
         Defaults to the midpoint of each parameter range.
     n_paths : int
         MC paths per function evaluation. Lower = faster but noisier.
@@ -148,13 +144,27 @@ def calibrate_lm(
         Maximum number of function evaluations.
     verbose : bool
         Print iteration info.
+    model_type : str
+        "heston" or "sabr"
 
     Returns
     -------
     CalibrationResult
     """
+    if model_type.lower() == "heston":
+        bounds_dict = data.heston.PARAM_BOUNDS
+        params_class = data.heston.HestonParams
+    elif model_type.lower() == "sabr":
+        bounds_dict = data.sabr.PARAM_BOUNDS
+        params_class = data.sabr.SabrParams
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
+
+    lb = np.array([b[0] for b in bounds_dict.values()])
+    ub = np.array([b[1] for b in bounds_dict.values()])
+
     if x0 is None:
-        x0 = 0.5 * (LB + UB)  # midpoint of all ranges
+        x0 = 0.5 * (lb + ub)  # midpoint of all ranges
 
     target_iv = target_surface.flatten()
     # Replace NaN in target with mean (shouldn't happen after fill_missing)
@@ -165,7 +175,7 @@ def calibrate_lm(
     result = least_squares(
         fun=_iv_residuals,
         x0=x0,
-        bounds=(LB, UB),
+        bounds=(lb, ub),
         method="trf",          # Trust Region Reflective — handles bounds;
                                # pure LM (method='lm') doesn't support bounds
         ftol=ftol,
@@ -182,11 +192,12 @@ def calibrate_lm(
             n_paths=n_paths,
             n_steps=n_steps,
             seed=seed,
+            model_type=model_type,
         ),
     )
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0
-    params = HestonParams(*result.x)
+    params = params_class(*result.x)
     rmse = float(np.sqrt(np.mean(result.fun ** 2)))
 
     return CalibrationResult(
@@ -212,6 +223,7 @@ def calibrate_lm_multistart(
     n_paths: int = 30_000,
     n_steps: int = 50,
     seed: int = 42,
+    model_type: str = "heston",
     **lm_kwargs,
 ) -> CalibrationResult:
     """
@@ -219,16 +231,27 @@ def calibrate_lm_multistart(
 
     Useful when benchmarking: gives the classical optimizer its best shot.
     """
+    if model_type.lower() == "heston":
+        bounds_dict = data.heston.PARAM_BOUNDS
+    elif model_type.lower() == "sabr":
+        bounds_dict = data.sabr.PARAM_BOUNDS
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
+
+    lb = np.array([b[0] for b in bounds_dict.values()])
+    ub = np.array([b[1] for b in bounds_dict.values()])
+
     rng = np.random.default_rng(seed)
     best: Optional[CalibrationResult] = None
 
     for i in range(n_starts):
-        x0 = rng.uniform(LB, UB)
+        x0 = rng.uniform(lb, ub)
         res = calibrate_lm(
             target_surface=target_surface,
             S0=S0, r=r, x0=x0,
             n_paths=n_paths, n_steps=n_steps,
             seed=seed + i,
+            model_type=model_type,
             **lm_kwargs,
         )
         if best is None or res.rmse < best.rmse:
@@ -255,7 +278,7 @@ if __name__ == "__main__":
     # Build target surface
     print("Building target surface...")
     target = build_surface(
-        S0=100.0, r=0.05, params=true_params,
+        S0=100.0, r=0.05, params=true_params, model_type="heston",
         n_paths=50_000, n_steps=100, seed=0,
     )
     print(f"Surface built. Missing cells: {target.n_missing}\n")
@@ -267,6 +290,7 @@ if __name__ == "__main__":
         S0=100.0, r=0.05,
         n_paths=20_000, n_steps=50,
         seed=1, max_nfev=100,
+        model_type="heston",
     )
 
     print(f"\n{'Param':>6}  {'True':>8}  {'Estimated':>10}  {'Error':>8}")

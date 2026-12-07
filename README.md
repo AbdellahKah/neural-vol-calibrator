@@ -27,7 +27,7 @@ Calibrating stochastic volatility models to market option prices is a core task 
 - [x] Evaluation: RMSE/MAE per parameter
 - [x] 3D Plotly vol surface visualizations (true vs predicted)
 - [x] Speed benchmark: neural vs classical
-- [ ] Jupyter notebook demo
+- [x] Jupyter notebook demo
 
 ---
 

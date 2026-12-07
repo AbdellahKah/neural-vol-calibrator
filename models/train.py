@@ -1,7 +1,7 @@
 """
 models/train.py
 ---------------
-Training loop for HestonCalibrator.
+Training loop for NeuralCalibrator.
 
 Features:
   - Loads pre-generated dataset (X.npy, y.npy) or generates on the fly
@@ -25,15 +25,17 @@ from typing import Optional
 
 # Adjust import paths when running as module vs script
 try:
-    from models.network import HestonCalibrator
+    from models.network import NeuralCalibrator
     from data.surfaces import normalize_surfaces, normalize_params, GRID_SIZE
-    from data.heston import PARAM_BOUNDS
+    import data.heston
+    import data.sabr
 except ModuleNotFoundError:
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-    from models.network import HestonCalibrator
+    from models.network import NeuralCalibrator
     from data.surfaces import normalize_surfaces, normalize_params, GRID_SIZE
-    from data.heston import PARAM_BOUNDS
+    import data.heston
+    import data.sabr
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +47,7 @@ class HestonSurfaceDataset(Dataset):
     Wraps (X, y) numpy arrays.
 
     X : (N, grid_size)  — z-scored IV surfaces
-    y : (N, 5)          — [0,1] normalised Heston params
+    y : (N, output_dim)          — [0,1] normalised params
     """
 
     def __init__(self, X: np.ndarray, y: np.ndarray):
@@ -87,6 +89,7 @@ class EarlyStopping:
 # ---------------------------------------------------------------------------
 
 def train(
+    model_type: str = "heston",
     # --- data ---
     X: Optional[np.ndarray] = None,
     y: Optional[np.ndarray] = None,
@@ -109,7 +112,7 @@ def train(
     device: Optional[str] = None,
 ) -> dict:
     """
-    Train the HestonCalibrator.
+    Train the NeuralCalibrator.
 
     Data priority:
       1. X, y passed directly as numpy arrays
@@ -123,13 +126,26 @@ def train(
     # ------------------------------------------------------------------ #
     # 1. Load / validate data
     # ------------------------------------------------------------------ #
+
+    if model_type.lower() == "heston":
+        bounds = data.heston.PARAM_BOUNDS
+        param_names = ["v0", "kappa", "theta", "sigma", "rho"]
+    elif model_type.lower() == "sabr":
+        bounds = data.sabr.PARAM_BOUNDS
+        param_names = ["alpha0", "beta", "nu", "rho"]
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
+
+    if not data_dir.endswith(model_type):
+        data_dir = os.path.join(data_dir, model_type)
+
     if X is None or y is None:
         x_path = os.path.join(data_dir, "X.npy")
         y_path = os.path.join(data_dir, "y.npy")
         if not os.path.exists(x_path):
             raise FileNotFoundError(
                 f"No data found at {x_path}. "
-                "Run data/surface.py generate_dataset() first."
+                "Run data/generate_data.py first."
             )
         X = np.load(x_path)
         y = np.load(y_path)
@@ -157,7 +173,7 @@ def train(
     X_norm_full, _, _ = normalize_surfaces(X, surf_mean, surf_std)
 
     # [0,1] params
-    y_norm = normalize_params(y)
+    y_norm = normalize_params(y, bounds=bounds)
 
     X_train = X_norm_full[idx_train]
     X_val   = X_norm_full[idx_val]
@@ -190,7 +206,7 @@ def train(
     dev = torch.device(device)
     print(f"Device: {dev}\n")
 
-    model = HestonCalibrator(
+    model = NeuralCalibrator(
         input_dim=X.shape[1],
         hidden_dims=hidden_dims,
         output_dim=y.shape[1],
@@ -280,7 +296,7 @@ def train(
     # ------------------------------------------------------------------ #
     # 6. Test evaluation
     # ------------------------------------------------------------------ #
-    ckpt = torch.load(checkpoint_path, map_location=dev)
+    ckpt = torch.load(checkpoint_path, map_location=dev, weights_only=False)
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
@@ -291,17 +307,16 @@ def train(
             all_pred.append(model(xb).cpu().numpy())
             all_true.append(yb.numpy())
 
-    pred = np.vstack(all_pred)   # (n_test, 5)  — normalised
+    pred = np.vstack(all_pred)   # (n_test, output_dim)  — normalised
     true = np.vstack(all_true)
 
     # Per-parameter RMSE in normalised space
-    param_names = ["v0", "kappa", "theta", "sigma", "rho"]
     rmse_norm = np.sqrt(((pred - true) ** 2).mean(axis=0))
 
     # Denormalise to real-world values for interpretable error
     from data.surfaces import denormalize_params
-    pred_real = denormalize_params(pred)
-    true_real = denormalize_params(true)
+    pred_real = denormalize_params(pred, bounds=bounds)
+    true_real = denormalize_params(true, bounds=bounds)
     rmse_real = np.sqrt(((pred_real - true_real) ** 2).mean(axis=0))
     mae_real  = np.abs(pred_real - true_real).mean(axis=0)
 
@@ -330,12 +345,12 @@ def train(
 
 def load_model(checkpoint_path: str, device: str = "cpu") -> tuple:
     """
-    Load a saved HestonCalibrator from a checkpoint.
+    Load a saved NeuralCalibrator from a checkpoint.
 
     Returns (model, surf_mean, surf_std).
     """
-    ckpt = torch.load(checkpoint_path, map_location=device)
-    model = HestonCalibrator(
+    ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    model = NeuralCalibrator(
         input_dim=ckpt["input_dim"],
         hidden_dims=ckpt["hidden_dims"],
         output_dim=ckpt["output_dim"],
@@ -353,7 +368,8 @@ def load_model(checkpoint_path: str, device: str = "cpu") -> tuple:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Train HestonCalibrator")
+    parser = argparse.ArgumentParser(description="Train NeuralCalibrator")
+    parser.add_argument("--model",      default="heston", choices=["heston", "sabr"])
     parser.add_argument("--data-dir",   default="data/saved",
                         help="Directory with X.npy and y.npy")
     parser.add_argument("--epochs",     type=int,   default=200)
@@ -366,6 +382,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     train(
+        model_type=args.model,
         data_dir=args.data_dir,
         n_epochs=args.epochs,
         batch_size=args.batch_size,

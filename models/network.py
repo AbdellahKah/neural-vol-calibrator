@@ -2,13 +2,13 @@
 models/network.py
 -----------------
 Feedforward MLP calibrator: maps a flattened implied vol surface to
-Heston model parameters.
+model parameters (e.g. Heston or SABR).
 
 Architecture:
   Input (80) → FC(256) → BN → ReLU → Dropout
              → FC(128) → BN → ReLU → Dropout
              → FC(64)  → BN → ReLU
-             → FC(5)   → Sigmoid          ← outputs in [0, 1] (normalised params)
+             → FC(out_dim) → Sigmoid      ← outputs in [0, 1] (normalised params)
 
 Author: Abdellah Kahlaoui
 """
@@ -35,13 +35,12 @@ def _mlp_block(in_dim: int, out_dim: int, dropout: float) -> nn.Sequential:
 # HestonCalibrator
 # ---------------------------------------------------------------------------
 
-class HestonCalibrator(nn.Module):
+class NeuralCalibrator(nn.Module):
     """
-    Feedforward neural calibrator for the Heston model.
+    Feedforward neural calibrator for stochastic volatility models.
 
     Input  : flattened normalised IV surface, shape (batch, input_dim)
-    Output : normalised Heston params in [0,1], shape (batch, 5)
-             order: [v0, kappa, theta, sigma, rho]
+    Output : normalised params in [0,1], shape (batch, output_dim)
 
     Parameters are in [0,1] at output — use data.surface.denormalize_params
     to recover real-world values.
@@ -101,12 +100,12 @@ class HestonCalibrator(nn.Module):
         surface_std:  Optional["np.ndarray"] = None,
     ) -> "np.ndarray":
         """
-        Predict normalised Heston params from a single flat IV surface.
+        Predict normalised params from a single flat IV surface.
 
         Optionally applies z-score normalisation if mean/std are supplied
         (they should come from the training set).
 
-        Returns np.ndarray of shape (5,) in [0, 1].
+        Returns np.ndarray of shape (output_dim,) in [0, 1].
         """
         import numpy as np
 
@@ -132,7 +131,7 @@ if __name__ == "__main__":
 
     torch.manual_seed(0)
 
-    model = HestonCalibrator(input_dim=80, hidden_dims=(256, 128, 64),
+    model = NeuralCalibrator(input_dim=80, hidden_dims=(256, 128, 64),
                              output_dim=5, dropout=0.1)
     print(model)
     print(f"\nTrainable parameters: {model.count_params():,}")

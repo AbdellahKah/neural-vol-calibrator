@@ -17,10 +17,11 @@ Author: Abdellah Kahlaoui
 import numpy as np
 from scipy.optimize import brentq
 from scipy.stats import norm
-from typing import Optional
+from typing import Optional, Any
 from dataclasses import dataclass
 
-from data.heston import HestonParams, price_surface_batch
+import data.heston
+import data.sabr
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +159,8 @@ class VolSurface:
 def build_surface(
     S0: float,
     r: float,
-    params: HestonParams,
+    params: Any,
+    model_type: str = "heston",
     moneyness: np.ndarray = DEFAULT_MONEYNESS,
     maturities: np.ndarray = DEFAULT_MATURITIES,
     n_paths: int = 100_000,
@@ -167,11 +169,11 @@ def build_surface(
     fill_missing: bool = True,
 ) -> VolSurface:
     """
-    Build an implied volatility surface for a given set of Heston parameters.
+    Build an implied volatility surface for a given set of parameters.
 
     Steps:
       1. Compute strikes from moneyness * S0
-      2. Price the full grid via Heston MC
+      2. Price the full grid via MC
       3. Invert each price to IV using Brent on BS
 
     Parameters
@@ -180,8 +182,10 @@ def build_surface(
         Spot price.
     r : float
         Risk-free rate.
-    params : HestonParams
-        Heston model parameters.
+    params : Any
+        Model parameters (e.g., HestonParams or SabrParams).
+    model_type : str
+        "heston" or "sabr"
     moneyness : np.ndarray
         K/S0 values (default 10-point grid).
     maturities : np.ndarray
@@ -201,8 +205,15 @@ def build_surface(
     """
     strikes = moneyness * S0
 
+    if model_type.lower() == "heston":
+        pricer_fn = data.heston.price_surface_batch
+    elif model_type.lower() == "sabr":
+        pricer_fn = data.sabr.price_surface_batch
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
+
     # Price grid — shape (n_strikes, n_maturities)
-    price_grid = price_surface_batch(
+    price_grid = pricer_fn(
         S0=S0,
         strikes=strikes,
         maturities=maturities,
@@ -244,6 +255,7 @@ def build_surface(
 
 def generate_dataset(
     n_surfaces: int,
+    model_type: str = "heston",
     S0: float = 100.0,
     r: float = 0.05,
     moneyness: np.ndarray = DEFAULT_MONEYNESS,
@@ -262,20 +274,31 @@ def generate_dataset(
     ----------
     n_surfaces : int
         Target number of valid surfaces.
+    model_type : str
+        "heston" or "sabr"
     ...
 
     Returns
     -------
     X : np.ndarray, shape (n_surfaces, grid_size)
         Flattened IV surfaces — neural net inputs.
-    y : np.ndarray, shape (n_surfaces, 5)
-        Heston parameter vectors [v0, kappa, theta, sigma, rho] — targets.
+    y : np.ndarray, shape (n_surfaces, n_params)
+        Parameter vectors — targets.
     """
-    from data.heston import sample_params
+    if model_type.lower() == "heston":
+        sample_params_fn = data.heston.sample_params
+        sample_kwargs = {"enforce_feller": enforce_feller}
+        param_dim = 5
+    elif model_type.lower() == "sabr":
+        sample_params_fn = data.sabr.sample_params
+        sample_kwargs = {}
+        param_dim = 4
+    else:
+        raise ValueError(f"Unknown model_type: {model_type}")
 
     grid_size = len(moneyness) * len(maturities)
     X = np.zeros((n_surfaces, grid_size))
-    y = np.zeros((n_surfaces, 5))
+    y = np.zeros((n_surfaces, param_dim))
 
     generated = 0
     attempts  = 0
@@ -285,11 +308,10 @@ def generate_dataset(
         seed = base_seed + attempts * 997  # deterministic per attempt
 
         # Sample one parameter set
-        params = sample_params(n_samples=1, enforce_feller=enforce_feller,
-                               seed=seed)[0]
+        params = sample_params_fn(n_samples=1, seed=seed, **sample_kwargs)[0]
 
         surface = build_surface(
-            S0=S0, r=r, params=params,
+            S0=S0, r=r, params=params, model_type=model_type,
             moneyness=moneyness, maturities=maturities,
             n_paths=n_paths, n_steps=n_steps,
             seed=seed, fill_missing=True,
@@ -338,33 +360,23 @@ def normalize_surfaces(
 
 def normalize_params(
     y: np.ndarray,
-    bounds: Optional[dict] = None,
+    bounds: dict,
 ) -> np.ndarray:
     """
-    Scale Heston parameters to [0, 1] using known parameter bounds.
+    Scale parameters to [0, 1] using known parameter bounds.
     """
-    from data.heston import PARAM_BOUNDS
-    if bounds is None:
-        bounds = PARAM_BOUNDS
-    lo = np.array([bounds["v0"][0],    bounds["kappa"][0], bounds["theta"][0],
-                   bounds["sigma"][0], bounds["rho"][0]])
-    hi = np.array([bounds["v0"][1],    bounds["kappa"][1], bounds["theta"][1],
-                   bounds["sigma"][1], bounds["rho"][1]])
+    lo = np.array([b[0] for b in bounds.values()])
+    hi = np.array([b[1] for b in bounds.values()])
     return (y - lo) / (hi - lo)
 
 
 def denormalize_params(
     y_norm: np.ndarray,
-    bounds: Optional[dict] = None,
+    bounds: dict,
 ) -> np.ndarray:
     """Invert normalize_params."""
-    from data.heston import PARAM_BOUNDS
-    if bounds is None:
-        bounds = PARAM_BOUNDS
-    lo = np.array([bounds["v0"][0],    bounds["kappa"][0], bounds["theta"][0],
-                   bounds["sigma"][0], bounds["rho"][0]])
-    hi = np.array([bounds["v0"][1],    bounds["kappa"][1], bounds["theta"][1],
-                   bounds["sigma"][1], bounds["rho"][1]])
+    lo = np.array([b[0] for b in bounds.values()])
+    hi = np.array([b[1] for b in bounds.values()])
     return y_norm * (hi - lo) + lo
 
 
@@ -385,7 +397,7 @@ if __name__ == "__main__":
 
     t0 = time.time()
     surface = build_surface(
-        S0=100.0, r=0.05, params=params,
+        S0=100.0, r=0.05, params=params, model_type="heston",
         n_paths=50_000, n_steps=100, seed=42,
     )
     elapsed = time.time() - t0
