@@ -6,7 +6,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
 Neural network calibration engine for **Heston & SABR** stochastic volatility models.  
-Replaces classical numerical optimizers with a feedforward network trained on synthetic implied volatility surfaces — achieving **~1000x speedup** over standard Levenberg-Marquardt calibration.
+The project investigates whether neural inference can reduce calibration latency relative to classical Levenberg-Marquardt optimization while maintaining acceptable parameter-recovery accuracy.
 
 ---
 
@@ -77,3 +77,16 @@ neural-vol-calibrator/
 ## License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+## Benchmark methodology
+
+Performance comparisons should report:
+
+- Hardware and software environment.
+- Calibration dataset and sample size.
+- Parameter-wise RMSE and MAE.
+- Classical optimization convergence criteria.
+- Neural inference latency.
+- End-to-end calibration latency.
+
+Quantitative speedup claims remain provisional until supported by reproducible benchmark results.
