@@ -1,6 +1,5 @@
 # neural-vol-calibrator
 
-![Status](https://img.shields.io/badge/status-in%20progress-orange?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
@@ -12,22 +11,22 @@ The project investigates whether neural inference can reduce calibration latency
 
 ## Motivation
 
-Calibrating stochastic volatility models to market option prices is a core task in quantitative finance. Classical methods (scipy, QuantLib) solve a non-linear least squares problem at each calibration — taking 2–5 seconds per surface. This project trains a neural network to learn the surface-to-parameter mapping directly, reducing inference to **under 1ms**.
+Calibrating stochastic volatility models to market option prices is a core task in quantitative finance. Classical methods (scipy, QuantLib) solve a non-linear least squares problem at each calibration — taking 2–5 seconds per surface. This project trains a neural network to learn the surface-to-parameter mapping directly, with the aim of much faster inference. Measured speed and accuracy results are not yet published in this repository.
 
 ---
 
-## Planned Features
+## What is implemented
 
-- [x] Project setup
-- [x] Heston Monte Carlo pricer & parameter sampler
-- [x] SABR Monte Carlo pricer & parameter sampler
-- [x] Implied volatility surface builder
-- [x] Neural calibrator (PyTorch feedforward network)
-- [x] Classical benchmark (Scipy Levenberg-Marquardt)
-- [x] Evaluation: RMSE/MAE per parameter
-- [x] 3D Plotly vol surface visualizations (true vs predicted)
-- [x] Speed benchmark: neural vs classical
-- [x] Jupyter notebook demo
+- Project setup
+- Heston Monte Carlo pricer & parameter sampler
+- SABR Monte Carlo pricer & parameter sampler
+- Implied volatility surface builder
+- Neural calibrator (PyTorch feedforward network)
+- Classical benchmark (Scipy Levenberg-Marquardt)
+- Evaluation: RMSE/MAE per parameter
+- 3D Plotly vol surface visualizations (true vs predicted)
+- Speed benchmark: neural vs classical
+- Jupyter notebook demo
 
 ---
 
@@ -38,19 +37,30 @@ neural-vol-calibrator/
 ├── data/               # Surface generation scripts
 │   ├── heston.py       # Heston MC pricer & sampler
 │   ├── sabr.py         # SABR MC pricer & sampler
-│   └── surface.py      # Implied vol surface builder
+│   └── surfaces.py     # Implied vol surface builder
 ├── models/             # Neural network architecture
 │   ├── network.py      # Feedforward calibrator
 │   └── train.py        # Training loop
 ├── calibration/        # Classical benchmark
 │   └── lm_optimizer.py # Levenberg-Marquardt baseline
 ├── evaluation/         # Metrics & visualizations
-│   ├── metrics.py      # RMSE, MAE per parameter
-│   └── plots.py        # Plotly surface plots
+│   └── metrics.py      # RMSE, MAE per parameter
 ├── notebooks/          # Demo Jupyter notebooks
 ├── requirements.txt
 └── README.md
 ```
+
+---
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+python -m data.generate_data --model heston --n-surfaces 1000   # small trial run
+python -m models.train --model heston
+```
+
+Then open `notebooks/demo.ipynb`. The default of 50,000 surfaces can take hours to generate.
 
 ---
 
